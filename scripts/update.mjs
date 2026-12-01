@@ -196,7 +196,7 @@ async function main() {
     const comp = compById[m.c];
     const venue = t ? [t[0], t[1], t[2], t[3], lat, lng] : [`Stade de ${hc.city || ''}`.trim(), '', hc.cp || '', hc.city || '', lat, lng];
     (byDep[dep] ||= { matches: [], groups: {} }).matches.push({
-      id: m.id, lvl: comp.lvl, comp: comp.name, g: m.g, md: m.md, ko: m.ko, st: m.st, sp: m.sp,
+      id: m.id, lvl: comp.lvl, comp: comp.name, g: m.g, md: m.md, ko: m.ko || null, d: m.d, st: m.st, sp: m.sp,
       hs: m.hs, as: m.as,
       h: [m.h, m.hn, clubs.clubs[m.h]?.logo || null],
       a: [m.a, m.an, clubs.clubs[m.a]?.logo || null],
@@ -207,7 +207,7 @@ async function main() {
   await fs.rm(path.join(OUT, 'd'), { recursive: true, force: true });
   const index = { generated_at: now.toISOString(), season: SEASON, from, to, departments: {} };
   for (const [dep, v] of Object.entries(byDep)) {
-    v.matches.sort((a, b) => a.ko.localeCompare(b.ko));
+    v.matches.sort((a, b) => (a.ko || a.d || '').localeCompare(b.ko || b.d || ''));
     await writeJson(path.join(OUT, 'd', `${dep}.json`), { generated_at: now.toISOString(), ...v });
     const pts = v.matches.map((m) => m.v);
     index.departments[dep] = {
