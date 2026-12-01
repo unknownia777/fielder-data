@@ -11,11 +11,10 @@ const KEY = process.env.TFD_KEY || '';
 const OUT = process.argv[2] || 'data';
 const SEASON = Number(process.env.SEASON || seasonOf(new Date()));
 const WINDOW_DAYS = 14;          // matchs d'aujourd'hui à +14 jours
-const KEEP_PAST_DAYS = 1;        // + les résultats d'hier
+const KEEP_PAST_DAYS = 3;        // + les résultats des 3 derniers jours (pour repérer les classements à mettre à jour)
 const RESERVE = 15;              // requêtes gardées en réserve sur le quota horaire
 const MAX_STANDINGS = 350;       // classements rafraîchis au maximum par passage
-const MAX_TERRAINS = 100;        // stades cherchés au maximum par passage
-const STANDINGS_TTL = 6 * 3600e3;
+const MAX_TERRAINS = 500;        // stades cherchés au maximum par passage (le quota limite de toute façon)
 const WEEK = 7 * 24 * 3600e3;
 const CONCURRENCY = 4;
 
@@ -137,15 +136,23 @@ async function main() {
     console.log(`Clubs : ${Object.keys(clubs.clubs).length}`);
   }
 
-  // 3) matchs de la fenêtre, compétition par compétition (le plus important)
+  // Ordre des priorités : 1) matchs et horaires  2) stades  3) classements et forme
+  // 3) matchs de la fenêtre, compétition par compétition
+  //    les horaires bougent peu : on recharge toutes les 12 h en semaine, 6 h le vendredi,
+  //    et à chaque passage le week-end (résultats)
+  const day = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Paris', weekday: 'short' }).format(now);
+  const MATCH_TTL = day === 'Sat' || day === 'Sun' ? 50 * 60e3 : day === 'Fri' ? 6 * 3600e3 : 12 * 3600e3;
   const matchCache = await readJson(C('matches.json'), {});
-  await pool(comps.list, async (c) => {
+  const stale = comps.list
+    .filter((c) => !matchCache[c.id] || now - new Date(matchCache[c.id].updated) > MATCH_TTL)
+    .sort((a, b) => new Date(matchCache[a.id]?.updated || 0) - new Date(matchCache[b.id]?.updated || 0));
+  await pool(stale, async (c) => {
     const items = await getAll(`/matches?competition_edition_id=${c.id}&date_from=${from}&date_to=${to}`);
     matchCache[c.id] = { updated: now.toISOString(), items: items.map(slimMatch) };
   });
   await writeJson(C('matches.json'), matchCache);
-  const fetchedComps = Object.values(matchCache).filter((x) => x.updated === now.toISOString()).length;
-  console.log(`Matchs : ${fetchedComps}/${comps.list.length} compétitions mises à jour`);
+  const fresh = comps.list.filter((c) => matchCache[c.id]).length;
+  console.log(`Matchs : ${stale.length ? `${Object.values(matchCache).filter((x) => x.updated === now.toISOString()).length} compétitions rechargées` : 'à jour'} · ${fresh}/${comps.list.length} connues`);
 
   // clubs manquants (nouveaux clubs) : fiche individuelle
   const compById = Object.fromEntries(comps.list.map((c) => [c.id, c]));
@@ -158,22 +165,7 @@ async function main() {
   await pool(missing, async (id) => { const c = await get(`/clubs/${id}`); if (c) clubs.clubs[id] = slimClub(c); });
   if (missing.length) await writeJson(C('clubs.json'), clubs);
 
-  // 4) classements des poules concernées (les plus anciens d'abord)
-  const standings = await readJson(C('standings.json'), {});
-  const gids = [...new Set(all.map((m) => m.g).filter(Boolean))]
-    .filter((g) => !standings[g] || now - new Date(standings[g].updated) > STANDINGS_TTL)
-    .sort((a, b) => new Date(standings[a]?.updated || 0) - new Date(standings[b]?.updated || 0))
-    .slice(0, MAX_STANDINGS);
-  await pool(gids, async (g) => {
-    const s = await get(`/groups/${g}/standings`);
-    standings[g] = {
-      updated: now.toISOString(),
-      rows: (s?.items || []).map((r) => [r.position, r.club_name || r.team_name || '', r.club_id, r.played, r.points, r.goal_diff, (r.form || []).slice(0, 5)]),
-    };
-  });
-  await writeJson(C('standings.json'), standings);
-
-  // 5) stades (terrains) des clubs qui reçoivent
+  // 4) stades (terrains) des clubs qui reçoivent — gardés pour toujours une fois trouvés
   const terrains = await readJson(C('terrains.json'), {});
   const hosts = [...new Set(all.map((m) => m.h))].filter((id) => id && !(id in terrains) && DEPTS.includes(clubs.clubs[id]?.dep)).slice(0, MAX_TERRAINS);
   await pool(hosts, async (id) => {
@@ -183,6 +175,34 @@ async function main() {
     terrains[id] = t ? [t.name || '', t.address || '', t.postal_code || '', t.city_name || '', t.latitude, t.longitude] : null;
   });
   await writeJson(C('terrains.json'), terrains);
+  const hostTotal = new Set(all.map((m) => m.h).filter((id) => DEPTS.includes(clubs.clubs[id]?.dep))).size;
+  console.log(`Stades : ${[...new Set(all.map((m) => m.h))].filter((id) => id in terrains).length}/${hostTotal} clubs traités`);
+
+  // 5) classements et forme : seulement s'ils n'existent pas encore, ou s'il y a eu
+  //    un nouveau résultat dans la poule depuis la dernière mise à jour (sinon 1 fois par semaine)
+  const standings = await readJson(C('standings.json'), {});
+  // nombre de résultats connus par poule : s'il augmente, le classement a changé
+  const results = {};
+  for (const m of all) if (m.st === 'termine' && m.g) results[m.g] = (results[m.g] || 0) + 1;
+  const gids = [...new Set(all.map((m) => m.g).filter(Boolean))]
+    .filter((g) => {
+      const s = standings[g];
+      if (!s) return true;
+      return (results[g] || 0) > (s.results || 0) || now - new Date(s.updated) > WEEK;
+    })
+    .sort((a, b) => new Date(standings[a]?.updated || 0) - new Date(standings[b]?.updated || 0))
+    .slice(0, MAX_STANDINGS);
+  await pool(gids, async (g) => {
+    const s = await get(`/groups/${g}/standings`);
+    standings[g] = {
+      updated: now.toISOString(),
+      results: results[g] || 0,
+      rows: (s?.items || []).map((r) => [r.position, r.club_name || r.team_name || '', r.club_id, r.played, r.points, r.goal_diff, (r.form || []).slice(0, 5)]),
+    };
+  });
+  await writeJson(C('standings.json'), standings);
+  const gAll = new Set(all.map((m) => m.g).filter(Boolean));
+  console.log(`Classements : ${[...gAll].filter((g) => standings[g]).length}/${gAll.size} poules`);
 
   // 6) fichiers pour l'app : un par département (celui du club qui reçoit)
   const byDep = {};
@@ -219,7 +239,7 @@ async function main() {
   }
   await writeJson(path.join(OUT, 'index.json'), index);
   const total = Object.values(byDep).reduce((s, v) => s + v.matches.length, 0);
-  console.log(`Publié : ${total} matchs dans ${Object.keys(byDep).length} départements · ${stats.sent} requêtes · reste ${stats.remaining}/${stats.limit}${stats.stopped ? ' · ARRÊT QUOTA (reprise au prochain passage)' : ''}`);
+  console.log(`Publié : ${total} matchs dans ${Object.keys(byDep).length} départements · ${stats.sent} requêtes${stats.limit ? ` · reste ${stats.remaining}/${stats.limit}` : ''}${stats.stopped ? ' · ARRÊT QUOTA (reprise au prochain passage)' : ''}`);
 }
 
 function slimClub(c) {
