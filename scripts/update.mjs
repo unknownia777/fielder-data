@@ -16,7 +16,7 @@ const RESERVE = 15;              // requêtes gardées en réserve sur le quota 
 const MAX_STANDINGS = 350;       // classements rafraîchis au maximum par passage
 const MAX_TERRAINS = 500;        // stades cherchés au maximum par passage (le quota limite de toute façon)
 const WEEK = 7 * 24 * 3600e3;
-const CONCURRENCY = 4;
+const CONCURRENCY = 2;
 
 // Ligue du Grand Est (body 62) et ses 10 districts
 const LIGUE_BODY = 62;
@@ -28,7 +28,7 @@ const addDays = (d, n) => new Date(d.getTime() + n * 86400e3);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ---------- appels API avec suivi du quota ----------
-const stats = { sent: 0, remaining: Infinity, limit: null, stopped: false };
+const stats = { sent: 0, remaining: Infinity, limit: null, stopped: false, logged429: false };
 class QuotaStop extends Error {}
 async function get(p) {
   if (stats.remaining <= RESERVE) { stats.stopped = true; throw new QuotaStop(); }
@@ -38,7 +38,13 @@ async function get(p) {
     const rem = r.headers.get('x-ratelimit-remaining');
     if (rem != null) stats.remaining = Number(rem);
     stats.limit = Number(r.headers.get('x-ratelimit-limit')) || stats.limit;
-    if (r.status === 429) { stats.remaining = 0; stats.stopped = true; throw new QuotaStop(); }
+    if (r.status === 429) {
+      // 429 = trop de requêtes : soit le quota horaire est épuisé, soit on va trop vite (limite par seconde)
+      const ra = Number(r.headers.get('retry-after')) || 0;
+      if (!stats.logged429) { stats.logged429 = true; console.log(`429 sur ${p} · retry-after=${ra}s · reste=${rem} · ${(await r.text()).slice(0, 200)}`); }
+      if (ra > 0 && ra <= 90 && attempt < 2) { await sleep(ra * 1000 + 300); continue; }
+      stats.remaining = 0; stats.stopped = true; throw new QuotaStop();
+    }
     if (r.status === 404) return null;
     if (r.status >= 500) { await sleep(1500 * (attempt + 1)); continue; }
     if (!r.ok) throw new Error(`HTTP ${r.status} ${p}`);
