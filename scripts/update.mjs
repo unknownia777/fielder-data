@@ -176,13 +176,14 @@ async function main() {
   // 4) stades (terrains) des clubs qui reçoivent — gardés pour toujours une fois trouvés
   const terrains = await readJson(C('terrains.json'), {});
   // anciens choix tombés sur une salle (gymnase…) : on les recherche avec la nouvelle règle
-  for (const [id, t] of Object.entries(terrains)) if (t && !t[6] && INDOOR.test(t[0])) delete terrains[id];
+  // règle de choix v3 (salle évitée + stade de la commune du club) : on refait les anciens choix une fois
+  for (const [id, t] of Object.entries(terrains)) if (!t || t[6] !== 3) delete terrains[id];
   const hosts = [...new Set(all.map((m) => m.h))].filter((id) => id && !(id in terrains) && DEPTS.includes(clubs.clubs[id]?.dep)).slice(0, MAX_TERRAINS);
   await pool(hosts, async (id) => {
     const r = await get(`/clubs/${id}/terrains`);
     const list = Array.isArray(r) ? r : r?.items || [];
-    const t = pickTerrain(list);
-    terrains[id] = t ? [t.name || '', t.address || '', t.postal_code || '', t.city_name || '', t.latitude, t.longitude, 2] : null;
+    const t = pickTerrain(list, clubs.clubs[id]);
+    terrains[id] = t ? [t.name || '', t.address || '', t.postal_code || '', t.city_name || '', t.latitude, t.longitude, 3] : null;
   });
   await writeJson(C('terrains.json'), terrains);
   const hostTotal = new Set(all.map((m) => m.h).filter((id) => DEPTS.includes(clubs.clubs[id]?.dep))).size;
@@ -254,12 +255,16 @@ async function main() {
 
 // Terrain principal : un vrai terrain de foot plutôt qu'une salle (gymnase, COSEC…), le « 1 » en priorité
 const INDOOR = /GYMNASE|SALLE|\bHALL\b|COSEC|DOJO|PALAIS DES SPORTS/i;
-function pickTerrain(list) {
+function pickTerrain(list, club) {
+  // la liste contient aussi des terrains où le club a joué ailleurs : on privilégie sa commune
+  const norm = (x) => (x || '').toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^A-Z]/g, '');
   const ok = list.filter((x) => x.latitude && x.longitude);
   const score = (x) => {
     const n = (x.name || '').toUpperCase();
     let s = 0;
     if (INDOOR.test(n)) s -= 100;
+    if (club && norm(x.city_name) === norm(club.city)) s += 30;
+    if (club?.lat != null) s -= Math.min(30, km(x.latitude, x.longitude, club.lat, club.lng)); // plus c'est loin du club, moins c'est probable
     if (/STADE|TERRAIN|PARC DES SPORTS|COMPLEXE|PLAINE/.test(n)) s += 10;
     if (/\b1$|HONNEUR|PRINCIPAL/.test(n)) s += 3;
     if (/SYNTH|ENTRAINEMENT|ANNEXE/.test(n)) s -= 1;
