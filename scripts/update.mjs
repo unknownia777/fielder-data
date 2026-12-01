@@ -16,7 +16,8 @@ const RESERVE = 15;              // requêtes gardées en réserve sur le quota 
 const MAX_STANDINGS = 350;       // classements rafraîchis au maximum par passage
 const MAX_TERRAINS = 500;        // stades cherchés au maximum par passage (le quota limite de toute façon)
 const WEEK = 7 * 24 * 3600e3;
-const CONCURRENCY = 2;
+const CONCURRENCY = 1;          // l'API limite aussi la vitesse (requêtes par seconde)
+const PAUSE_MS = 120;            // petite pause entre deux requêtes
 
 // Ligue du Grand Est (body 62) et ses 10 districts
 const LIGUE_BODY = 62;
@@ -32,7 +33,8 @@ const stats = { sent: 0, remaining: Infinity, limit: null, stopped: false, logge
 class QuotaStop extends Error {}
 async function get(p) {
   if (stats.remaining <= RESERVE) { stats.stopped = true; throw new QuotaStop(); }
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    await sleep(PAUSE_MS);
     const r = await fetch(API + p, { headers: { Accept: 'application/json', ...(KEY ? { 'X-API-Key': KEY } : {}) } });
     stats.sent++;
     const rem = r.headers.get('x-ratelimit-remaining');
@@ -42,11 +44,11 @@ async function get(p) {
       // 429 = trop de requêtes : soit le quota horaire est épuisé, soit on va trop vite (limite par seconde)
       const ra = Number(r.headers.get('retry-after')) || 0;
       if (!stats.logged429) { stats.logged429 = true; console.log(`429 sur ${p} · retry-after=${ra}s · reste=${rem} · ${(await r.text()).slice(0, 200)}`); }
-      if (ra > 0 && ra <= 90 && attempt < 2) { await sleep(ra * 1000 + 300); continue; }
+      if (ra <= 90 && attempt < 5 && stats.remaining > RESERVE) { await sleep(Math.max(ra, 1) * 1000 + 300); continue; }
       stats.remaining = 0; stats.stopped = true; throw new QuotaStop();
     }
     if (r.status === 404) return null;
-    if (r.status >= 500) { await sleep(1500 * (attempt + 1)); continue; }
+    if (r.status >= 500) { if (attempt >= 2) break; await sleep(1500 * (attempt + 1)); continue; }
     if (!r.ok) throw new Error(`HTTP ${r.status} ${p}`);
     return r.json();
   }
