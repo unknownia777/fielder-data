@@ -39,8 +39,11 @@ jobs:
         run: node scripts/update.mjs out/data
 
       # Publie sur la branche « data » sans historique (le dépôt reste léger)
+      # Publie même si le bot a planté en cours de route (le cache déjà récupéré n'est pas perdu)
       - name: Publier
+        if: always()
         run: |
+          [ -d out/data ] || exit 0
           cd out
           git init -q
           git config user.name "fielder-bot"
