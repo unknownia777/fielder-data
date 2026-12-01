@@ -175,12 +175,14 @@ async function main() {
 
   // 4) stades (terrains) des clubs qui reçoivent — gardés pour toujours une fois trouvés
   const terrains = await readJson(C('terrains.json'), {});
+  // anciens choix tombés sur une salle (gymnase…) : on les recherche avec la nouvelle règle
+  for (const [id, t] of Object.entries(terrains)) if (t && !t[6] && INDOOR.test(t[0])) delete terrains[id];
   const hosts = [...new Set(all.map((m) => m.h))].filter((id) => id && !(id in terrains) && DEPTS.includes(clubs.clubs[id]?.dep)).slice(0, MAX_TERRAINS);
   await pool(hosts, async (id) => {
     const r = await get(`/clubs/${id}/terrains`);
     const list = Array.isArray(r) ? r : r?.items || [];
-    const t = list.find((x) => x.latitude && x.longitude);
-    terrains[id] = t ? [t.name || '', t.address || '', t.postal_code || '', t.city_name || '', t.latitude, t.longitude] : null;
+    const t = pickTerrain(list);
+    terrains[id] = t ? [t.name || '', t.address || '', t.postal_code || '', t.city_name || '', t.latitude, t.longitude, 2] : null;
   });
   await writeJson(C('terrains.json'), terrains);
   const hostTotal = new Set(all.map((m) => m.h).filter((id) => DEPTS.includes(clubs.clubs[id]?.dep))).size;
@@ -248,6 +250,22 @@ async function main() {
   await writeJson(path.join(OUT, 'index.json'), index);
   const total = Object.values(byDep).reduce((s, v) => s + v.matches.length, 0);
   console.log(`Publié : ${total} matchs dans ${Object.keys(byDep).length} départements · ${stats.sent} requêtes${stats.limit ? ` · reste ${stats.remaining}/${stats.limit}` : ''}${stats.stopped ? ' · ARRÊT QUOTA (reprise au prochain passage)' : ''}`);
+}
+
+// Terrain principal : un vrai terrain de foot plutôt qu'une salle (gymnase, COSEC…), le « 1 » en priorité
+const INDOOR = /GYMNASE|SALLE|\bHALL\b|COSEC|DOJO|PALAIS DES SPORTS/i;
+function pickTerrain(list) {
+  const ok = list.filter((x) => x.latitude && x.longitude);
+  const score = (x) => {
+    const n = (x.name || '').toUpperCase();
+    let s = 0;
+    if (INDOOR.test(n)) s -= 100;
+    if (/STADE|TERRAIN|PARC DES SPORTS|COMPLEXE|PLAINE/.test(n)) s += 10;
+    if (/\b1$|HONNEUR|PRINCIPAL/.test(n)) s += 3;
+    if (/SYNTH|ENTRAINEMENT|ANNEXE/.test(n)) s -= 1;
+    return s;
+  };
+  return ok.sort((a, b) => score(b) - score(a))[0] || null;
 }
 
 function slimClub(c) {
