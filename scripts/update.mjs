@@ -151,8 +151,8 @@ async function main() {
   const day = new Intl.DateTimeFormat('en-GB', { timeZone: 'Europe/Paris', weekday: 'short' }).format(now);
   const MATCH_TTL = day === 'Sat' || day === 'Sun' ? 50 * 60e3 : day === 'Fri' ? 6 * 3600e3 : 12 * 3600e3;
   const matchCache = await readJson(C('matches.json'), {});
-  // (anciens caches sans numéro d'équipe « hno » : rechargés une fois)
-  const oldFormat = (c) => matchCache[c.id]?.items?.length && !('hno' in matchCache[c.id].items[0]);
+  // (anciens caches sans rang d'équipe « ho » : rechargés une fois)
+  const oldFormat = (c) => matchCache[c.id]?.items?.length && !('ho' in matchCache[c.id].items[0]);
   const stale = comps.list
     .filter((c) => !matchCache[c.id] || oldFormat(c) || now - new Date(matchCache[c.id].updated) > MATCH_TTL)
     .sort((a, b) => new Date(matchCache[a.id]?.updated || 0) - new Date(matchCache[b.id]?.updated || 0));
@@ -200,7 +200,7 @@ async function main() {
   const gids = [...new Set(all.map((m) => m.g).filter(Boolean))]
     .filter((g) => {
       const s = standings[g];
-      if (!s) return true;
+      if (!s || s.v !== 2) return true; // v2 : rang d'équipe dans les lignes
       return (results[g] || 0) > (s.results || 0) || now - new Date(s.updated) > WEEK;
     })
     .sort((a, b) => new Date(standings[a]?.updated || 0) - new Date(standings[b]?.updated || 0))
@@ -208,9 +208,10 @@ async function main() {
   await pool(gids, async (g) => {
     const s = await get(`/groups/${g}/standings`);
     standings[g] = {
+      v: 2,
       updated: now.toISOString(),
       results: results[g] || 0,
-      rows: (s?.items || []).map((r) => [r.position, r.club_name || r.team_name || '', r.club_id, r.played, r.points, r.goal_diff, (r.form || []).slice(0, 5), r.team_number ?? null]),
+      rows: (s?.items || []).map((r) => [r.position, r.club_name || r.team_name || '', r.club_id, r.played, r.points, r.goal_diff, (r.form || []).slice(0, 5), ordinalOf(r.team_id)]),
     };
   });
   await writeJson(C('standings.json'), standings);
@@ -221,8 +222,8 @@ async function main() {
   // l'app affiche alors « Entzheim FC 1 », « Entzheim FC 2 »… ; un club à une seule équipe garde son nom seul
   const multi = new Set();
   for (const v of Object.values(matchCache)) for (const m of v.items || []) {
-    if (m.hno > 1) multi.add(m.h);
-    if (m.ano > 1) multi.add(m.a);
+    if (m.ho > 1) multi.add(m.h);
+    if (m.ao > 1) multi.add(m.a);
   }
   for (const s of Object.values(standings)) for (const r of s.rows || []) if (r[7] > 1) multi.add(r[2]);
 
@@ -241,8 +242,8 @@ async function main() {
       id: m.id, lvl: comp.lvl, comp: comp.name, g: m.g, md: m.md, ko: m.ko || null, d: m.d, st: m.st, sp: m.sp,
       hs: m.hs, as: m.as,
       // [id du club, nom, logo (plus affiché par l'app), n° d'équipe, 1 si le club a plusieurs équipes]
-      h: [m.h, m.hn, clubs.clubs[m.h]?.logo || null, m.hno ?? null, multi.has(m.h) ? 1 : 0],
-      a: [m.a, m.an, clubs.clubs[m.a]?.logo || null, m.ano ?? null, multi.has(m.a) ? 1 : 0],
+      h: [m.h, m.hn, clubs.clubs[m.h]?.logo || null, m.ho ?? null, multi.has(m.h) ? 1 : 0],
+      a: [m.a, m.an, clubs.clubs[m.a]?.logo || null, m.ao ?? null, multi.has(m.a) ? 1 : 0],
       v: venue,
     });
     if (m.g && standings[m.g]) byDep[dep].groups[m.g] = standings[m.g].rows;
@@ -293,9 +294,15 @@ function slimMatch(m) {
     id: m.match_id, g: m.competition_group_id, md: m.matchday, d: m.kickoff_local_date || (m.kickoff_at || '').slice(0, 10),
     ko: m.kickoff_at, st: m.status, sp: !!m.seems_postponed,
     h: m.home_club_id, hn: m.home_name, a: m.away_club_id, an: m.away_name,
-    hno: m.home_team_number ?? null, ano: m.away_team_number ?? null, // 1 = équipe première, 2 = réserve…
+    // rang de l'équipe dans le club (1 = fanion, 2 = réserve…), lu dans l'identifiant d'équipe « 2088-SEM-2 ».
+    // (le numéro FFF « team_number » change d'une saison à l'autre : pas fiable pour l'affichage)
+    ho: ordinalOf(m.home_team_id), ao: ordinalOf(m.away_team_id),
     hs: m.home_score, as: m.away_score,
   };
+}
+function ordinalOf(teamId) {
+  const n = Number(String(teamId || '').split('-').pop());
+  return Number.isInteger(n) && n >= 1 ? n : null;
 }
 function km(a1, o1, a2, o2) {
   const R = 6371, r = Math.PI / 180;
