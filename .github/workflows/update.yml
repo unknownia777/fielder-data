@@ -45,9 +45,12 @@ jobs:
           ls -la out/data/cache || true
 
       - name: Lancer le bot
+        id: bot
         env:
           TFD_KEY: ${{ secrets.TFD_KEY }}
-        run: node scripts/update.mjs out/data
+        run: |
+          set -o pipefail
+          node scripts/update.mjs out/data 2>&1 | tee bot.log
 
       # Sauvegarde le cache même si le bot a planté en cours de route (ce qui a été chargé n'est pas perdu)
       - name: Sauvegarder le cache
@@ -57,14 +60,43 @@ jobs:
           path: out/data/cache
           key: tfd-cache-${{ github.run_id }}
 
+      # Fichier d'état pour le rapport du matin (lu en public) : résultat du bot + santé de Supabase.
+      # Que des compteurs globaux (fonction fielder_ping en lecture seule), aucune donnée personnelle.
+      - name: État (status.json)
+        if: always()
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          BOT_OUTCOME: ${{ steps.bot.outcome }}
+        run: |
+          mkdir -p out/data
+          code=$(curl -sS -o sb.json -w '%{http_code}' --max-time 30 -X POST "$SUPABASE_URL/rest/v1/rpc/fielder_ping" \
+            -H "apikey: $SUPABASE_ANON_KEY" -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+            -H "Content-Type: application/json" -d '{}' || echo 000)
+          node -e '
+            const fs = require("fs");
+            const log = fs.existsSync("bot.log") ? fs.readFileSync("bot.log", "utf8") : "";
+            const pub = (log.match(/^Publi.*$/m) || [null])[0];
+            let sb = null; try { sb = JSON.parse(fs.readFileSync("sb.json", "utf8")); } catch {}
+            const code = process.argv[1];
+            fs.writeFileSync("out/data/status.json", JSON.stringify({
+              generated_at: new Date().toISOString(),
+              bot: { ok: process.env.BOT_OUTCOME === "success", outcome: process.env.BOT_OUTCOME, publie: pub,
+                     erreur: process.env.BOT_OUTCOME === "success" ? null : log.trim().split("\n").slice(-3).join(" | ").slice(0, 300) },
+              supabase: { ok: code === "200" && !!(sb && sb.now), http: code, ping: code === "200" ? sb : null },
+            }, null, 1));
+          ' "$code"
+          cat out/data/status.json
+
       # Publie sur la branche « data » sans historique UNIQUEMENT ce que l'app lit :
-      # data/index.json et data/d/*.json (pas le cache)
+      # data/index.json, data/d/*.json et data/status.json (pas le cache)
       - name: Publier
         if: always()
         run: |
           [ -f out/data/index.json ] || exit 0
           rm -rf pub && mkdir -p pub/data
           cp out/data/index.json pub/data/
+          [ -f out/data/status.json ] && cp out/data/status.json pub/data/
           [ -d out/data/d ] && cp -r out/data/d pub/data/
           cd pub
           git init -q
