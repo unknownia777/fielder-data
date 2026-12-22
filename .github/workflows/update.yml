@@ -71,7 +71,14 @@ jobs:
             const windows = [];
             for (const f of fs.readdirSync(dir)) if (f.endsWith(".json"))
               for (const m of JSON.parse(fs.readFileSync(dir + "/" + f, "utf8")).matches || [])
-                if (m.ko || m.d) windows.push({ match_id: String(m.id), ko: m.ko || null, d: m.d || null });
+                if (m.ko || m.d) {
+                  // même règle que l app (api.js) : « terminé 0-0 » sans heure = en fait reporté
+                  const faux = m.st === "termine" && !m.ko && m.hs === 0 && m.as === 0;
+                  const reporte = m.st === "reporte" || !!m.sp || faux;
+                  const officiel = m.st === "termine" && !faux;
+                  windows.push({ match_id: String(m.id), ko: m.ko || null, d: m.d || null, reporte,
+                    hs: officiel ? m.hs ?? null : null, as: officiel ? m.as ?? null : null });
+                }
             fs.writeFileSync("windows.json", JSON.stringify({ token: process.env.FIELDER_WINDOWS_TOKEN, windows }));
             console.log("Fenêtres à envoyer : " + windows.length);
           '

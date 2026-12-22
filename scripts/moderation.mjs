@@ -14,11 +14,11 @@ const [, , EVENTS = 'moderation.json', DIR = 'out/data/d', OUT = 'moderation-out
 const NEED = 2;                 // supporters pour confirmer un but (même règle que l'app, live.js)
 const SAME_GOAL = 10, OLD_SAME_GOAL = 5;
 // L'app n'ouvre la saisie que pendant le match : du coup d'envoi à +115 min (api.js, statusFrom),
-// avec 15 h (heure de Paris) quand l'horaire est inconnu. Une saisie en dehors = app contournée
+// fermée si l'horaire est inconnu ou le match reporté (app v0.84 et base). Une saisie en dehors = app contournée
 // (appel direct à la base, horloge du téléphone modifiée…). Petite marge pour les horloges décalées.
-const BEFORE_KO_MIN = 5;
+const BEFORE_KO_MIN = 10;      // même marge que la base (windows.sql : −10 min)
 const AFTER_KO_MIN = 125;
-const DEFAULT_KO = (d) => `${d}T15:00:00+01:00`; // même règle que l'app (api.js)
+// (horaire inconnu ou match reporté : saisie fermée, voir R2)
 const FAR_KM = 3;               // deux stades à plus de 3 km…
 const SAME_TIME_MIN = 45;       // … avec des saisies à moins de 45 min d'écart = impossible d'être aux deux
 const SOLO_GOALS = 3;           // buts jamais confirmés par personne d'autre
@@ -109,8 +109,19 @@ for (const [u, list] of Object.entries(byUser)) {
 // R2 — saisies en dehors de la fenêtre où l'app autorise la saisie
 for (const [mid, list] of Object.entries(byMatch)) {
   const m = matches[mid];
-  const ko = m?.ko || (m?.d ? DEFAULT_KO(m.d) : null);
-  if (!ko) continue;
+  if (!m) continue;
+  // depuis l'app v0.84 et la base : saisie fermée si l'horaire est inconnu ou le match reporté
+  const faux = m.st === 'termine' && !m.ko && m.hs === 0 && m.as === 0;
+  if (!m.ko || m.st === 'reporte' || m.sp || faux) {
+    for (const u of [...new Set(list.map((e) => e.user_id))]) {
+      const mine = list.filter((e) => e.user_id === u);
+      add('moyen', 'match sans horaire ou reporté',
+        `${mine.length} saisie(s) du téléphone ${short(u)} sur ${label(mid)}, un match ${m.ko ? 'reporté' : 'sans horaire publié'} où la saisie est fermée (première le ${hm(mine[0].created_at)}). Ancienne version de l'app, ou app contournée.`,
+        { telephone: short(u), matchs: [mid] });
+    }
+    continue;
+  }
+  const ko = m.ko;
   const t0 = new Date(ko).getTime();
   const out = list.filter((e) => { const d = (new Date(e.created_at) - t0) / 60e3; return d < -BEFORE_KO_MIN || d > AFTER_KO_MIN; });
   const users = [...new Set(out.map((e) => e.user_id))];
@@ -130,7 +141,7 @@ for (const [mid, list] of Object.entries(byMatch)) {
   const kept = goals.filter((g) => !g.removed);
   const confirmed = [0, 1].map((t) => kept.filter((g) => g.team === t && g.users.size >= NEED).length);
   const m = matches[mid];
-  if (m && m.st === 'termine' && m.hs != null && m.as != null && (confirmed[0] !== m.hs || confirmed[1] !== m.as)) {
+  if (m && m.st === 'termine' && m.hs != null && m.as != null && !(!m.ko && m.hs === 0 && m.as === 0) && (confirmed[0] !== m.hs || confirmed[1] !== m.as)) {
     // téléphones qui ont saisi des buts en trop pour une équipe
     const over = [0, 1].filter((t) => confirmed[t] > (t === 0 ? m.hs : m.as));
     const who = [...new Set(kept.filter((g) => over.includes(g.team) && g.users.size >= NEED).flatMap((g) => [...g.users]))].map(short);
