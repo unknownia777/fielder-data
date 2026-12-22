@@ -52,6 +52,36 @@ jobs:
           set -o pipefail
           node scripts/update.mjs out/data 2>&1 | tee bot.log
 
+      # Fenêtres de saisie : envoie à Supabase le coup d'envoi (ou la date) de chaque match publié.
+      # La base calcule elle-même la fenêtre (−10 min / +125 min, 15 h Paris par défaut) et refuse
+      # toute saisie de score hors du match (trigger sur score_events, voir C:\Dev\fielder\supabase\windows.sql).
+      # Sans secret ou si la fonction n'existe pas encore : on passe, sans faire échouer le bot.
+      - name: Fenêtres de saisie (Supabase)
+        if: always()
+        continue-on-error: true
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          FIELDER_WINDOWS_TOKEN: ${{ secrets.FIELDER_WINDOWS_TOKEN }}
+        run: |
+          echo "absent" > wcode.txt
+          if [ -z "$FIELDER_WINDOWS_TOKEN" ] || [ ! -d out/data/d ]; then echo "Fenêtres : pas de secret ou pas de matchs"; exit 0; fi
+          node -e '
+            const fs = require("fs"), dir = "out/data/d";
+            const windows = [];
+            for (const f of fs.readdirSync(dir)) if (f.endsWith(".json"))
+              for (const m of JSON.parse(fs.readFileSync(dir + "/" + f, "utf8")).matches || [])
+                if (m.ko || m.d) windows.push({ match_id: String(m.id), ko: m.ko || null, d: m.d || null });
+            fs.writeFileSync("windows.json", JSON.stringify({ token: process.env.FIELDER_WINDOWS_TOKEN, windows }));
+            console.log("Fenêtres à envoyer : " + windows.length);
+          '
+          code=$(curl -sS -o wres.txt -w '%{http_code}' --max-time 60 -X POST "$SUPABASE_URL/rest/v1/rpc/fielder_set_windows" \
+            -H "apikey: $SUPABASE_ANON_KEY" -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+            -H "Content-Type: application/json" --data-binary @windows.json || echo 000)
+          rm -f windows.json
+          echo "$code" > wcode.txt
+          echo "Fenêtres : HTTP $code · $(head -c 200 wres.txt)"
+
       # Sauvegarde le cache même si le bot a planté en cours de route (ce qui a été chargé n'est pas perdu)
       - name: Sauvegarder le cache
         if: always()
@@ -80,6 +110,18 @@ jobs:
           if [ "$code" = "200" ] && [ -n "$STATUS_KEY" ]; then
             enc=$(openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -a -A -pass env:STATUS_KEY -in sb.json)
           fi
+          # Modérateur des saisies : lit les saisies des 8 derniers jours, repère les douteuses,
+          # publie seulement le résultat CHIFFRÉ (même clé). Il ne supprime rien.
+          mcode=$(curl -sS -o mod-in.json -w '%{http_code}' --max-time 30 -X POST "$SUPABASE_URL/rest/v1/rpc/fielder_moderation" \
+            -H "apikey: $SUPABASE_ANON_KEY" -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+            -H "Content-Type: application/json" -d '{"hours":192}' || echo 000)
+          menc=""
+          if [ "$mcode" = "200" ] && [ -n "$STATUS_KEY" ] && node scripts/moderation.mjs mod-in.json out/data/d mod-out.json; then
+            menc=$(openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -a -A -pass env:STATUS_KEY -in mod-out.json)
+          else
+            echo "Modération indisponible (HTTP $mcode)"
+          fi
+          echo "$menc" > menc.txt; echo "$mcode" > mcode.txt
           node -e '
             const fs = require("fs");
             const log = fs.existsSync("bot.log") ? fs.readFileSync("bot.log", "utf8") : "";
@@ -95,6 +137,14 @@ jobs:
                 // tâche « fin de match » (toutes les 5 min) : OK si passée il y a moins de 30 min et sans échec sur 24 h
                 cron_ok: !!(sb && sb.cron_dernier && (Date.parse(sb.now) - Date.parse(sb.cron_dernier)) < 30 * 60000 && !sb.cron_echecs_24h),
                 activite_chiffree: process.argv[2] || null,
+              },
+              // fenêtres de saisie envoyées à Supabase (200 = OK, "absent" = secret pas encore créé)
+              fenetres: (() => { const c = fs.existsSync("wcode.txt") ? fs.readFileSync("wcode.txt", "utf8").trim() : "absent"; return { ok: c === "200", http: c }; })(),
+              // modérateur des saisies : résumé + alertes, chiffré (voir scripts/moderation.mjs)
+              moderation: {
+                ok: fs.readFileSync("mcode.txt", "utf8").trim() === "200" && !!fs.readFileSync("menc.txt", "utf8").trim(),
+                http: fs.readFileSync("mcode.txt", "utf8").trim(),
+                chiffree: fs.readFileSync("menc.txt", "utf8").trim() || null,
               },
             }, null, 1));
           ' "$code" "$enc"
