@@ -23,28 +23,50 @@ jobs:
         with:
           node-version: 20
 
-      # Récupère les données (et le cache) du passage précédent, branche « data »
-      - name: Récupérer le passage précédent
+      # Cache interne du bot (clubs, stades, classements…) : gardé dans le cache d'Actions,
+      # plus publié sur la branche publique « data ». Clé unique par passage, on reprend le plus récent.
+      - name: Récupérer le cache du passage précédent
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: out/data/cache
+          key: tfd-cache-${{ github.run_id }}
+          restore-keys: tfd-cache-
+
+      # Migration (une seule fois) : si le cache d'Actions est vide, on reprend le cache
+      # encore présent sur l'ancienne branche « data », pour éviter un rechargement complet.
+      - name: Migration du cache depuis la branche data
+        if: steps.cache.outputs.cache-matched-key == ''
         run: |
-          git fetch origin data --depth=1 || true
+          git fetch origin data --depth=1 || exit 0
           mkdir -p out
-          if git rev-parse --verify origin/data >/dev/null 2>&1; then
-            git --work-tree=out checkout origin/data -- .
-            git reset -q
-          fi
+          git --work-tree=out checkout FETCH_HEAD -- data/cache 2>/dev/null || echo "Pas de cache sur la branche data"
+          git reset -q
+          ls -la out/data/cache || true
 
       - name: Lancer le bot
         env:
           TFD_KEY: ${{ secrets.TFD_KEY }}
         run: node scripts/update.mjs out/data
 
-      # Publie sur la branche « data » sans historique (le dépôt reste léger)
-      # Publie même si le bot a planté en cours de route (le cache déjà récupéré n'est pas perdu)
+      # Sauvegarde le cache même si le bot a planté en cours de route (ce qui a été chargé n'est pas perdu)
+      - name: Sauvegarder le cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: out/data/cache
+          key: tfd-cache-${{ github.run_id }}
+
+      # Publie sur la branche « data » sans historique UNIQUEMENT ce que l'app lit :
+      # data/index.json et data/d/*.json (pas le cache)
       - name: Publier
         if: always()
         run: |
-          [ -d out/data ] || exit 0
-          cd out
+          [ -f out/data/index.json ] || exit 0
+          rm -rf pub && mkdir -p pub/data
+          cp out/data/index.json pub/data/
+          [ -d out/data/d ] && cp -r out/data/d pub/data/
+          cd pub
           git init -q
           git config user.name "fielder-bot"
           git config user.email "fielder-bot@users.noreply.github.com"
