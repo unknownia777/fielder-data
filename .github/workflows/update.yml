@@ -61,18 +61,25 @@ jobs:
           key: tfd-cache-${{ github.run_id }}
 
       # Fichier d'état pour le rapport du matin (lu en public) : résultat du bot + santé de Supabase.
-      # Que des compteurs globaux (fonction fielder_ping en lecture seule), aucune donnée personnelle.
+      # En clair : seulement l'état technique (bot OK, Supabase OK, tâche fin de match OK).
+      # Les compteurs d'activité (saisies, suivis, notifs) sont CHIFFRÉS (AES-256, clé secrète STATUS_KEY) :
+      # illisibles dans le fichier public, déchiffrés seulement par le rapport du matin.
       - name: État (status.json)
         if: always()
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           BOT_OUTCOME: ${{ steps.bot.outcome }}
+          STATUS_KEY: ${{ secrets.STATUS_KEY }}
         run: |
           mkdir -p out/data
           code=$(curl -sS -o sb.json -w '%{http_code}' --max-time 30 -X POST "$SUPABASE_URL/rest/v1/rpc/fielder_ping" \
             -H "apikey: $SUPABASE_ANON_KEY" -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
             -H "Content-Type: application/json" -d '{}' || echo 000)
+          enc=""
+          if [ "$code" = "200" ] && [ -n "$STATUS_KEY" ]; then
+            enc=$(openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -a -A -pass env:STATUS_KEY -in sb.json)
+          fi
           node -e '
             const fs = require("fs");
             const log = fs.existsSync("bot.log") ? fs.readFileSync("bot.log", "utf8") : "";
@@ -83,9 +90,14 @@ jobs:
               generated_at: new Date().toISOString(),
               bot: { ok: process.env.BOT_OUTCOME === "success", outcome: process.env.BOT_OUTCOME, publie: pub,
                      erreur: process.env.BOT_OUTCOME === "success" ? null : log.trim().split("\n").slice(-3).join(" | ").slice(0, 300) },
-              supabase: { ok: code === "200" && !!(sb && sb.now), http: code, ping: code === "200" ? sb : null },
+              supabase: {
+                ok: code === "200" && !!(sb && sb.now), http: code,
+                // tâche « fin de match » (toutes les 5 min) : OK si passée il y a moins de 30 min et sans échec sur 24 h
+                cron_ok: !!(sb && sb.cron_dernier && (Date.parse(sb.now) - Date.parse(sb.cron_dernier)) < 30 * 60000 && !sb.cron_echecs_24h),
+                activite_chiffree: process.argv[2] || null,
+              },
             }, null, 1));
-          ' "$code"
+          ' "$code" "$enc"
           cat out/data/status.json
 
       # Publie sur la branche « data » sans historique UNIQUEMENT ce que l'app lit :
