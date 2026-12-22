@@ -1,0 +1,41 @@
+name: Ping Supabase (anti-pause)
+
+# Un projet Supabase gratuit est mis en pause après 7 jours sans activité.
+# Une fois par jour, on appelle la fonction en lecture seule fielder_ping() : vraie requête sur la base.
+# Le passage échoue (croix rouge + mail de GitHub) si Supabase ne répond pas correctement.
+
+on:
+  schedule:
+    - cron: '17 5 * * *'     # tous les jours à 05:17 UTC (6 h 17 / 7 h 17 à Paris), avant le rapport du matin
+  workflow_dispatch:          # bouton « Run workflow » pour lancer à la main
+
+permissions:
+  contents: read
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Appeler fielder_ping()
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          set -euo pipefail
+          [ -n "$SUPABASE_URL" ] && [ -n "$SUPABASE_ANON_KEY" ] || { echo "::error::Secrets SUPABASE_URL / SUPABASE_ANON_KEY manquants"; exit 1; }
+          for i in 1 2 3; do
+            code=$(curl -sS -o resp.json -w '%{http_code}' --max-time 30 \
+              -X POST "$SUPABASE_URL/rest/v1/rpc/fielder_ping" \
+              -H "apikey: $SUPABASE_ANON_KEY" -H "Authorization: Bearer $SUPABASE_ANON_KEY" \
+              -H "Content-Type: application/json" -d '{}' || echo 000)
+            echo "Tentative $i : HTTP $code"
+            if [ "$code" = "200" ] && grep -q '"now"' resp.json; then
+              echo "Supabase répond :"; cat resp.json; echo
+              exit 0
+            fi
+            cat resp.json 2>/dev/null || true; echo
+            sleep 20
+          done
+          echo "::error::Supabase ne répond pas correctement (HTTP $code) — projet en pause ou en panne ?"
+          exit 1
