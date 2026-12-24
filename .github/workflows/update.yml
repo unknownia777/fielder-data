@@ -65,7 +65,9 @@ jobs:
           FIELDER_WINDOWS_TOKEN: ${{ secrets.FIELDER_WINDOWS_TOKEN }}
         run: |
           echo "absent" > wcode.txt
-          if [ -z "$FIELDER_WINDOWS_TOKEN" ] || [ ! -d out/data/d ]; then echo "Fenêtres : pas de secret ou pas de matchs"; exit 0; fi
+          if [ -z "$FIELDER_WINDOWS_TOKEN" ]; then echo "Fenêtres : secret FIELDER_WINDOWS_TOKEN absent"; exit 0; fi
+          # aucun match publié (trêve) : rien à envoyer, ce n'est pas une panne
+          if [ ! -d out/data/d ] || [ -z "$(ls out/data/d/*.json 2>/dev/null)" ]; then echo "aucun" > wcode.txt; echo "Fenêtres : aucun match à envoyer"; exit 0; fi
           node -e '
             const fs = require("fs"), dir = "out/data/d";
             const windows = [];
@@ -146,7 +148,7 @@ jobs:
                 activite_chiffree: process.argv[2] || null,
               },
               // fenêtres de saisie envoyées à Supabase (200 = OK, "absent" = secret pas encore créé)
-              fenetres: (() => { const c = fs.existsSync("wcode.txt") ? fs.readFileSync("wcode.txt", "utf8").trim() : "absent"; return { ok: c === "200", http: c }; })(),
+              fenetres: (() => { const c = fs.existsSync("wcode.txt") ? fs.readFileSync("wcode.txt", "utf8").trim() : "absent"; return { ok: c === "200" || c === "aucun", http: c }; })(),
               // modérateur des saisies : résumé + alertes, chiffré (voir scripts/moderation.mjs)
               moderation: {
                 ok: fs.readFileSync("mcode.txt", "utf8").trim() === "200" && !!fs.readFileSync("menc.txt", "utf8").trim(),
