@@ -1,0 +1,24 @@
+{
+ "generated_at": "2027-01-02T16:11:11.594Z",
+ "bot": {
+  "ok": true,
+  "outcome": "success",
+  "publie": "Publié : 15 matchs dans 6 départements · 43 requêtes · reste 957/1000",
+  "erreur": null
+ },
+ "supabase": {
+  "ok": true,
+  "http": "200",
+  "cron_ok": true,
+  "activite_chiffree": "U2FsdGVkX1+NxNLjf4yw1XhwJrTQds9IYaOXs1GfFhMOD4iG55C0ZiRuBbiPkwjDuu3VKJDpp3xIcBedPOjUNkkV5SFsA/LJBjBTl2jAaSigmg/0Br6ktcZth1N+nFujuQLt5cNZxMB/zhu9wV/ie4RzyAjZJIs+Zms+vdmx8la/kPhNebyQZ9lADg2p+y3rHzItZQUDsSNgSG2Ow+bL+JfPFJSPn2N6MqGWMGOVzI83hqRBL/JcvMF5rk2BZ+HBlwxW0wOl8gbgAZHxQL18Cs9J/Je4RQs5t6A9gMYmd8YzBYOLzUyokrkY3Z8tVwalg6uS0Dg7ijKQncxoezRoeJXbGX0LpgFj0zL7VNGLSoM="
+ },
+ "fenetres": {
+  "ok": true,
+  "http": "200"
+ },
+ "moderation": {
+  "ok": true,
+  "http": "200",
+  "chiffree": "U2FsdGVkX19cOrNjPVV2shL11k84g8J8FPSB6zJLrAu7v2mGMtQIRyJR7NoT+x1NLjuxjb25VlXnyE0nOAoctTd3i3Ggc/uPqUFmbigTc1bnbkgJh3MQNcCM2kFRaCzrPNdr0CMUxigqpHnCCkVC9ppoDZzOt0v2MzBi607vu2NLS9TNvC404pbwQ19xy8NtryFJvNPtpWsLydJ0zQ+3FuLAOkSWibL9hgfKoYA9vjo="
+ }
+}
